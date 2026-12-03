@@ -1,0 +1,92 @@
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Link tai TRUC TIEP file .ipa da decrypt (bo trong neu chi muon build dylib)"
+        required: false
+        default: ""
+
+jobs:
+  build-dylib:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tim file source tweak
+        id: find_src
+        run: |
+          set -e
+          SRC=$(find . -name 'SpotifyPremium.m' -not -path './.git/*' | head -n 1)
+          if [ -z "$SRC" ]; then
+            echo "::error::Khong tim thay SpotifyPremium.m trong repo. Upload file do len roi chay lai."
+            exit 1
+          fi
+          echo "src=$SRC" >> "$GITHUB_OUTPUT"
+          echo "Tim thay source: $SRC"
+
+      - name: Xem iOS SDK
+        run: xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build dylib (arm64)
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p out
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=14.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -O2 \
+            -framework Foundation \
+            -framework UIKit \
+            -framework CoreFoundation \
+            -install_name @executable_path/Frameworks/SpotifyPremium.dylib \
+            -o out/SpotifyPremium.dylib \
+            "${{ steps.find_src.outputs.src }}"
+          ls -la out/
+          file out/SpotifyPremium.dylib
+          lipo -info out/SpotifyPremium.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpotifyPremium-dylib
+          path: out/SpotifyPremium.dylib
+          if-no-files-found: error
+
+  patch-ipa:
+    needs: build-dylib
+    if: ${{ github.event.inputs.ipa_url != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: SpotifyPremium-dylib
+          path: kit/dylib
+
+      - name: Tai file ipa
+        run: |
+          set -e
+          ls -la kit/in.ipa
+
+      - name: Patch va dong goi
+        run: |
+          set -e
+          P=$(find . -name 'patch_ipa.py' -not -path './.git/*' | head -n 1)
+          if [ -z "$P" ]; then
+            echo "::error::Khong thay patch_ipa.py. Upload file patch-kit/patch_ipa.py len repo roi chay lai."
+            exit 1
+          fi
+          python3 "$P" kit/in.ipa kit/dylib/SpotifyPremium.dylib -o kit/Spotify_premium.ipa
+          ls -la kit/Spotify_premium.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spotify-premium-ipa
+          path: kit/Spotify_premium.ipa
+          if-no-files-found: error
